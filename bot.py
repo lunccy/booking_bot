@@ -9,7 +9,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 
 TOKEN = "9004923363:AAFFM_8bb9mD2GaeoDtGh6F-IJUvRN2MOfM"
-
+ADMIN_ID = 1270097825 # <--- ВСТАВЬ СВОЙ ID СЮДА
 bot = Bot(token=TOKEN)
 dp = Dispatcher()
 
@@ -165,15 +165,36 @@ async def process_pick_date(callback: types.CallbackQuery, state: FSMContext):
     date_str = callback.data.split("_")[1]
     await state.update_data(date=date_str)
     
-    times = ["10:00", "12:00", "14:00", "16:00", "18:00"]
+    # Получаем все занятые времена на эту дату
+    conn = sqlite3.connect("booking.db")
+    cursor = conn.cursor()
+    cursor.execute("SELECT time FROM appointments WHERE date = ?", (date_str,))
+    booked_times = [row[0] for row in cursor.fetchall()]
+    conn.close()
+    
+    # Все возможные слоты
+    all_times = ["10:00", "12:00", "14:00", "16:00", "18:00"]
+    
     keyboard_buttons = []
-    for t in times:
-        keyboard_buttons.append([InlineKeyboardButton(text=t, callback_data=f"time_{t}")])
+    for t in all_times:
+        if t in booked_times:
+            # Если время занято, создаем кнопку, которая не нажимается (или с крестиком)
+            keyboard_buttons.append([
+                InlineKeyboardButton(text=f"❌ {t} (занято)", callback_data="booked_noop")
+            ])
+        else:
+            keyboard_buttons.append([
+                InlineKeyboardButton(text=t, callback_data=f"time_{t}")
+            ])
     
     keyboard = InlineKeyboardMarkup(inline_keyboard=keyboard_buttons)
-    await callback.message.edit_text(f"Дата: {date_str}. Теперь выбери время:", reply_markup=keyboard)
+    await callback.message.edit_text(f"Дата: {date_str}. Выбери свободное время:", reply_markup=keyboard)
     await state.set_state(BookingStates.choosing_time)
     await callback.answer()
+
+@dp.callback_query(F.data == "booked_noop")
+async def noop_handler(callback: types.CallbackQuery):
+    await callback.answer("Это время уже занято. Выбери другое.", show_alert=True)
 
 # --- ВЫБОР ВРЕМЕНИ И СОХРАНЕНИЕ ---
 @dp.callback_query(BookingStates.choosing_time, F.data.startswith("time_"))
@@ -214,9 +235,18 @@ async def process_time(callback: types.CallbackQuery, state: FSMContext):
 # --- КОМАНДА /admin ---
 @dp.message(Command("admin"))
 async def cmd_admin(message: types.Message):
+    # Проверяем, что команду пишет владелец
+    if message.from_user.id != ADMIN_ID:
+        await message.answer("⛔ У тебя нет доступа к этой команде.")
+        return
+    
+    await show_admin_page(message, 0)
+
+# Функция, которая показывает одну запись по её индексу
+async def show_admin_page(message: types.Message, page: int):
     conn = sqlite3.connect("booking.db")
     cursor = conn.cursor()
-    cursor.execute("SELECT name, phone, service, date, time FROM appointments")
+    cursor.execute("SELECT id, name, phone, service, date, time FROM appointments")
     appointments = cursor.fetchall()
     conn.close()
 
@@ -224,11 +254,60 @@ async def cmd_admin(message: types.Message):
         await message.answer("Записей пока нет.")
         return
 
-    text = "📋 <b>Все записи:</b>\n\n"
-    for name, phone, service, date, time in appointments:
-        text += f"👤 {name} | 📞 {phone} | ✂️ {service} | 📅 {date} {time}\n"
+    # Проверяем, чтобы индекс не вышел за пределы списка
+    if page < 0:
+        page = 0
+    if page >= len(appointments):
+        page = len(appointments) - 1
+
+    app_id, name, phone, service, date, time = appointments[page]
+    total = len(appointments)
+
+    text = (
+        f"📋 <b>Запись {page + 1} из {total}</b>\n\n"
+        f"👤 <b>{name}</b>\n"
+        f"📞 {phone}\n"
+        f"✂️ {service}\n"
+        f"📅 {date} в {time}\n"
+    )
+
+    # Создаем кнопки навигации и отмены
+    keyboard = InlineKeyboardMarkup(inline_keyboard=[
+        [
+            InlineKeyboardButton(text="⬅️ Назад", callback_data=f"admin_page_{page - 1}"),
+            InlineKeyboardButton(text=f"❌ Отменить", callback_data=f"cancel_{app_id}"),
+            InlineKeyboardButton(text="Вперед ➡️", callback_data=f"admin_page_{page + 1}")
+        ]
+    ])
+
+    # Если это ответ на нажатие кнопки, редактируем сообщение, иначе отправляем новое
+    if isinstance(message, types.CallbackQuery):
+        await message.message.edit_text(text, parse_mode="HTML", reply_markup=keyboard)
+    else:
+        await message.answer(text, parse_mode="HTML", reply_markup=keyboard)
+
+@dp.callback_query(F.data.startswith("admin_page_"))
+async def process_admin_page(callback: types.CallbackQuery):
+    page = int(callback.data.split("_")[2])
+    await show_admin_page(callback, page)
+    await callback.answer()
+
+@dp.callback_query(F.data.startswith("cancel_"))
+async def process_cancel(callback: types.CallbackQuery):
+    if callback.from_user.id != ADMIN_ID:
+        await callback.answer("⛔ Доступ запрещен.", show_alert=True)
+        return
+    app_id = int(callback.data.split("_")[1])
     
-    await message.answer(text, parse_mode="HTML")
+    conn = sqlite3.connect("booking.db")
+    cursor = conn.cursor()
+    cursor.execute("DELETE FROM appointments WHERE id = ?", (app_id,))
+    conn.commit()
+    conn.close()
+    
+    await callback.answer("Запись удалена.", show_alert=True)
+    # После удаления возвращаемся к админке (на первую страницу)
+    await show_admin_page(callback, 0)
 
 # --- ЗАПУСК ---
 async def main():
