@@ -1,15 +1,18 @@
 import asyncio
 import logging
 import sqlite3
+import os
 from datetime import datetime, timedelta
 from aiogram import Bot, Dispatcher, types, F
 from aiogram.filters import Command
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
+from dotenv import load_dotenv
 
-TOKEN = "9004923363:AAFFM_8bb9mD2GaeoDtGh6F-IJUvRN2MOfM"
-ADMIN_ID = 1270097825 # <--- ВСТАВЬ СВОЙ ID СЮДА
+load_dotenv()
+TOKEN = os.getenv("BOT_TOKEN")
+ADMIN_ID = int(os.getenv("ADMIN_ID")) 
 bot = Bot(token=TOKEN)
 dp = Dispatcher()
 
